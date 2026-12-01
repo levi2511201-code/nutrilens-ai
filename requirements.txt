@@ -6,3 +6,5 @@ numpy
 pandas
 pillow
 openpyxl
+streamlit-webrtc
+av
