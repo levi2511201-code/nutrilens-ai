@@ -11,6 +11,9 @@ import cv2
 from google import genai
 from google.genai import types
 import numpy as np
+import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 import pandas as pd
 from PIL import Image
 import streamlit as st
@@ -48,18 +51,18 @@ IMAGE_ROOT = "phan_tich_chi_tiet"
 os.makedirs(IMAGE_ROOT, exist_ok=True)
 
 DEFAULT_BASELINE = {
-    "tinh_bot": 0.0,
-    "protein": 0.0,
-    "chat_xo": 0.0,
-    "canh": 0.0,
+    "tinh_bot": 2.62,
+    "protein": 6.99,
+    "chat_xo": 1.83,
+    "canh": 3.12,
 }
 
 # He so quy doi uoc luong khoi luong (gram cho moi 1% dien tich khung hinh)
 DEFAULT_GRAM_FACTORS = {
-    "tinh_bot": 18.0,
-    "protein": 12.0,
-    "chat_xo": 10.0,
-    "canh": 20.0,
+    "tinh_bot": 91.50,
+    "protein": 16.00,
+    "chat_xo": 40.00,
+    "canh": 37.00,
 }
 
 CSV_FIELDS = [
@@ -104,7 +107,7 @@ except Exception:
     client = None
 
 st.set_page_config(
-    page_title="NutriLens AI — Giám sát Dinh dưỡng Học đường",
+    page_title="NutriLens AI — Giám sát Dinh dưỡng Bán trú & Nội trú",
     page_icon="🥗",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -491,6 +494,68 @@ def render_html_table(headers, rows):
     )
 
 
+# ==================== EXCEL EXPORT (TOI GIAN & CHUYEN NGHIEP) ====================
+def build_styled_excel_bytes(df, sheet_name="Du_lieu"):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = sheet_name[:31]
+
+    header_fill = PatternFill(start_color="0D9488", end_color="0D9488", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F4FBF9", end_color="F4FBF9", fill_type="solid")
+    white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    data_font = Font(name="Calibri", size=11, bold=False, color="0F172A")
+
+    thin_side = Side(border_style="thin", color="D1E5E0")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    headers = list(df.columns)
+    ws.append(headers)
+    ws.row_dimensions[1].height = 26
+
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = cell_border
+
+    for r_idx, row_vals in enumerate(df.itertuples(index=False), start=2):
+        ws.append(list(row_vals))
+        ws.row_dimensions[r_idx].height = 21
+        row_fill = zebra_fill if r_idx % 2 == 1 else white_fill
+        for c_idx, val in enumerate(row_vals, start=1):
+            cell = ws.cell(row=r_idx, column=c_idx)
+            cell.fill = row_fill
+            cell.font = data_font
+            cell.border = cell_border
+            if isinstance(val, (int, float)):
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+
+    # Tu dong can chinh do rong cot
+    for col_idx, col_name in enumerate(headers, start=1):
+        col_letter = get_column_letter(col_idx)
+        max_len = len(str(col_name))
+        for r_idx in range(2, len(df) + 2):
+            val_str = str(ws.cell(row=r_idx, column=col_idx).value or "")
+            if len(val_str) > max_len:
+                max_len = len(val_str)
+        ws.column_dimensions[col_letter].width = min(max_len + 5, 42)
+
+    # Co dinh hang tieu de va bat bo loc
+    ws.freeze_panes = "A2"
+    if len(headers) > 0:
+        last_col = get_column_letter(len(headers))
+        last_row = max(1, len(df) + 1)
+        ws.auto_filter.ref = f"A1:{last_col}{last_row}"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 # ==================== DATA & CALIBRATION ====================
 def safe_float(val, default=0.0):
     try:
@@ -518,13 +583,13 @@ def normalize_label(raw_name):
 def load_calibration():
     base = DEFAULT_BASELINE.copy()
     grams = DEFAULT_GRAM_FACTORS.copy()
-    is_custom = False
+    is_custom = sum(base.values()) > 0
     if os.path.exists(BASELINE_FILE):
         try:
             with open(BASELINE_FILE, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             for g in STANDARD_GROUPS:
-                base[g] = max(0.0, safe_float(raw.get(g, 0.0)))
+                base[g] = max(0.0, safe_float(raw.get(g, DEFAULT_BASELINE[g])))
             if isinstance(raw.get("gram_factors"), dict):
                 for g in STANDARD_GROUPS:
                     grams[g] = max(0.1, safe_float(raw["gram_factors"].get(g, DEFAULT_GRAM_FACTORS[g])))
@@ -915,7 +980,7 @@ with st.sidebar:
     st.markdown(
         '<div class="sb-brand">'
         '<div class="sb-brand-title">🥗 NutriLens AI</div>'
-        '<div class="sb-brand-sub">Giám sát khẩu phần &amp; dinh dưỡng bán trú</div>'
+        '<div class="sb-brand-sub">Giám sát khẩu phần &amp; dinh dưỡng bán trú – nội trú</div>'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -958,7 +1023,7 @@ with st.sidebar:
             with c_g:
                 new_grams[g] = st.number_input(
                     f"Gram / 1% {g}",
-                    min_value=0.5, max_value=100.0,
+                    min_value=0.5, max_value=150.0,
                     value=float(gram_factors[g]), step=0.5,
                     key=f"sb_g_{g}",
                 )
@@ -983,14 +1048,14 @@ with st.sidebar:
 st.markdown(
     '<div class="nl-hero">'
     '<h1 class="nl-hero-title">🥗 NutriLens AI</h1>'
-    '<p class="nl-hero-sub">Hệ thống thị giác máy tính giám sát định mức khẩu phần, ước lượng khối lượng &amp; cảnh báo lãng phí thực phẩm học đường</p>'
+    '<p class="nl-hero-sub">Hệ thống thị giác máy tính giám sát định mức khẩu phần, ước lượng khối lượng &amp; cảnh báo lãng phí thực phẩm bán trú – nội trú</p>'
     '</div>',
     unsafe_allow_html=True,
 )
 
 history_all = load_history()
 yolo_chip = ("✅ YOLOv8: Sẵn sàng", "nl-sys-ok") if model is not None else ("❌ YOLOv8: Thiếu best.pt", "nl-sys-err")
-cam_chip = ("📷 Camera Web: Sẵn sàng", "nl-sys-ok")
+cam_chip = ("📷 Camera / Webcam: Sẵn sàng", "nl-sys-ok")
 api_chip = (
     ("✅ Gemini Vision: Sẵn sàng", "nl-sys-ok")
     if (client is not None and use_vision_api)
@@ -1032,7 +1097,7 @@ with tab_scan:
         render_section_header("Thu nhận & Phân tích hình ảnh", "Áp dụng đồng bộ bộ lọc ROI độ nét, chạm mép và chống trùng")
         input_mode = st.radio(
             "Nguồn dữ liệu",
-            ["Tải ảnh / Video có sẵn", "Camera trực tiếp (Chụp từng khay trên Web)"],
+            ["Tải ảnh / Video có sẵn", "Camera trực tiếp / Webcam"],
             horizontal=True,
             label_visibility="collapsed",
         )
@@ -1169,11 +1234,6 @@ with tab_scan:
                         if os.path.exists(tmp_path):
                             os.remove(tmp_path)
 
-                if api_tracker["errors"] > 0:
-                    st.warning(
-                        f"Cảnh báo Gemini Vision API: Có **{api_tracker['errors']}/{api_tracker['calls']}** lần gọi gặp lỗi "
-                        f"(`{api_tracker['last_error']}`). Các vùng đó tạm giữ nhãn gốc từ YOLOv8."
-                    )
                 if api_tracker["mixed_count"] > 0:
                     st.info(
                         f"Lưu ý dinh dưỡng: Phát hiện **{api_tracker['mixed_count']}** vùng món ăn hỗn hợp (rau củ xào thịt), "
@@ -1216,41 +1276,108 @@ with tab_scan:
                         f"Không thu được khay hợp lệ nào (Bỏ qua: {stats['blur']} mờ, {stats['edge']} chạm mép, {stats['dup']} trùng)."
                     )
         else:
-            st.info(
-                "Hỗ trợ chụp trực tiếp bằng **Camera điện thoại hoặc Webcam laptop** trên web. "
-                "Đặt khay vào giữa khung hình -> bấm **Take Photo** -> bấm **➕ Phân tích & Thêm khay này**. "
-                "Chụp xong hết thì bấm **💾 Lưu toàn bộ khay Camera vào Nhật ký**."
+            cam_submode = st.radio(
+                "Chế độ thiết bị quay",
+                [
+                    "Camera Web / Điện thoại (Chụp từng khay)",
+                    "Webcam Laptop trực tiếp (Quay liên tục khi chạy Local)",
+                ],
+                horizontal=True,
             )
 
-            cam_photo = st.camera_input(
-                "Chụp ảnh khay cơm",
-                key=f"web_cam_{st.session_state.cam_key}",
-            )
+            if cam_submode == "Camera Web / Điện thoại (Chụp từng khay)":
+                st.info(
+                    "Đặt khay vào giữa khung hình -> bấm **Take Photo** -> bấm **➕ Phân tích & Thêm khay này**. "
+                    "Chụp xong hết thì bấm **💾 Lưu toàn bộ khay Camera vào Nhật ký**."
+                )
 
-            if cam_photo is not None:
-                if st.button("➕ Phân tích & Thêm khay này", type="primary"):
-                    file_bytes = np.asarray(bytearray(cam_photo.getvalue()), dtype=np.uint8)
-                    frame_bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
-                    if frame_bgr is not None:
-                        ann_rgb, areas, is_edge, boxes, has_mix = analyze_frame(
-                            frame_bgr, model, conf_val, use_vision_api=use_vision_api,
-                            reject_edge_tray=reject_edge, api_tracker=st.session_state.cam_api_tracker,
-                        )
-                        if is_edge:
-                            st.warning("Khay đang chạm mép khung hình — vui lòng đặt khay vào giữa và chụp lại.")
-                        elif not areas:
-                            st.warning("Không nhận diện được món ăn nào trên ảnh vừa chụp.")
-                        elif compute_roi_sharpness(frame_bgr, boxes) < blur_thresh:
-                            st.warning("Ảnh hơi mờ — vui lòng giữ chắc tay và chụp lại.")
-                        else:
-                            st.session_state.cam_areas.append(areas)
-                            st.session_state.cam_imgs.append(ann_rgb)
-                            st.session_state.cam_mixed_flags.append(has_mix)
-                            st.session_state.cam_key += 1
-                            st.rerun()
+                cam_photo = st.camera_input(
+                    "Chụp ảnh khay cơm",
+                    key=f"web_cam_{st.session_state.cam_key}",
+                )
+
+                if cam_photo is not None:
+                    if st.button("➕ Phân tích & Thêm khay này", type="primary"):
+                        file_bytes = np.asarray(bytearray(cam_photo.getvalue()), dtype=np.uint8)
+                        frame_bgr = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+                        if frame_bgr is not None:
+                            ann_rgb, areas, is_edge, boxes, has_mix = analyze_frame(
+                                frame_bgr, model, conf_val, use_vision_api=use_vision_api,
+                                reject_edge_tray=reject_edge, api_tracker=st.session_state.cam_api_tracker,
+                            )
+                            if is_edge:
+                                st.warning("Khay đang chạm mép khung hình — vui lòng đặt khay vào giữa và chụp lại.")
+                            elif not areas:
+                                st.warning("Không nhận diện được món ăn nào trên ảnh vừa chụp.")
+                            elif compute_roi_sharpness(frame_bgr, boxes) < blur_thresh:
+                                st.warning("Ảnh hơi mờ — vui lòng giữ chắc tay và chụp lại.")
+                            else:
+                                st.session_state.cam_areas.append(areas)
+                                st.session_state.cam_imgs.append(ann_rgb)
+                                st.session_state.cam_mixed_flags.append(has_mix)
+                                st.session_state.cam_key += 1
+                                st.rerun()
+            else:
+                st.info(
+                    "Dùng trực tiếp **Webcam tích hợp trên máy tính** (khi chạy `streamlit run app.py` trên laptop). "
+                    "Tích chọn **Bật Webcam Laptop** bên dưới để bắt đầu quét tự động."
+                )
+                run_local_cam = st.checkbox("🎥 Bật Webcam Laptop (Quét tự động)", value=False)
+                if run_local_cam:
+                    cam_idx = st.number_input("Cổng Webcam (0 = Cam mặc định, 1 = Cam rời)", min_value=0, max_value=5, value=0, step=1)
+                    frame_placeholder = st.empty()
+                    cap_live = cv2.VideoCapture(int(cam_idx))
+                    if not cap_live.isOpened():
+                        st.error("Không mở được Webcam máy tính (nếu đang mở trên link Web Cloud, hãy chọn chế độ 'Camera Web / Điện thoại' ở trên).")
+                    else:
+                        live_state = "READY"
+                        stable_cnt = 0
+                        empty_cnt = 0
+                        try:
+                            while run_local_cam:
+                                ret_l, f_bgr = cap_live.read()
+                                if not ret_l or f_bgr is None:
+                                    break
+                                ann_rgb, areas, is_edge, boxes, has_mix = analyze_frame(
+                                    f_bgr, model, conf_val, use_vision_api=False,
+                                    reject_edge_tray=reject_edge, api_tracker=st.session_state.cam_api_tracker,
+                                )
+                                frame_placeholder.image(ann_rgb, channels="RGB", width="stretch")
+                                sharp = compute_roi_sharpness(f_bgr, boxes)
+                                total_food = sum(areas.values()) if areas else 0.0
+
+                                if live_state == "READY":
+                                    if total_food >= 1.5 and sharp >= blur_thresh and not is_edge:
+                                        stable_cnt += 1
+                                        if stable_cnt >= 4:
+                                            if use_vision_api:
+                                                ann_rgb, areas, is_edge, boxes, has_mix = analyze_frame(
+                                                    f_bgr, model, conf_val, use_vision_api=True,
+                                                    reject_edge_tray=reject_edge, api_tracker=st.session_state.cam_api_tracker,
+                                                )
+                                            if areas and not is_edge:
+                                                st.session_state.cam_areas.append(areas)
+                                                st.session_state.cam_imgs.append(ann_rgb)
+                                                st.session_state.cam_mixed_flags.append(has_mix)
+                                                live_state = "LOCKED"
+                                                stable_cnt = 0
+                                                empty_cnt = 0
+                                    else:
+                                        stable_cnt = 0
+                                else:
+                                    if total_food < 1.0:
+                                        empty_cnt += 1
+                                        if empty_cnt >= 4:
+                                            live_state = "READY"
+                                            empty_cnt = 0
+                                    else:
+                                        empty_cnt = 0
+                                time.sleep(0.05)
+                        finally:
+                            cap_live.release()
 
             if st.session_state.cam_areas:
-                st.success(f"Đang giữ tạm **{len(st.session_state.cam_areas)} khay** từ Camera.")
+                st.success(f"Đang giữ tạm **{len(st.session_state.cam_areas)} khay** từ Camera / Webcam.")
                 n_prev = min(4, len(st.session_state.cam_imgs))
                 prev_cols = st.columns(n_prev)
                 for idx_c in range(n_prev):
@@ -1394,7 +1521,7 @@ with tab_log:
             {
                 "label": "Tỉ lệ bỏ thừa cao nhất",
                 "value": f"{top_waste_val:.1f}%" if top_waste_val is not None else "Chưa đủ dữ liệu",
-                "sub": f"Nhóm: {top_waste_grp} ({pair_confidence})" if top_waste_val is not None else pair_note,
+                "sub": f"Nhóm: {top_waste_grp}" if top_waste_val is not None else pair_note,
                 "icon": "♻️",
                 "tone": "danger" if (top_waste_val is not None and top_waste_val > 35.0) else ("ok" if top_waste_val is not None else "default"),
             },
@@ -1425,7 +1552,7 @@ with tab_log:
             if waste_alerts:
                 has_any_notice = True
                 for grp, pct in waste_alerts:
-                    msg_prefix = f"**[CẢNH BÁO LÃNG PHÍ > 35% — Mức tin cậy: {pair_confidence}]**"
+                    msg_prefix = "**[CẢNH BÁO LÃNG PHÍ > 35%]**"
                     if grp == "chat_xo":
                         st.error(f"{msg_prefix} Nhóm **Chất xơ (Rau củ)** bỏ thừa **{pct}%**. Cần điều chỉnh định lượng hoặc cách chế biến.")
                     else:
@@ -1556,12 +1683,11 @@ with tab_log:
 
         # --- NHAT KY CAC LUOT QUET ---
         with st.container(border=True):
-            render_section_header(f"Nhật ký các lượt quét trong ca: {selected_meal}", "Ghi nhận trạng thái Gemini Vision và món hỗn hợp")
+            render_section_header(f"Nhật ký các lượt quét trong ca: {selected_meal}", "Ghi nhận chi tiết tỉ lệ diện tích các nhóm dinh dưỡng")
             hist_rows_html = []
             for r in meal_rows:
                 loai_badge = render_badge(r["loai"], "blue" if "trước" in r["loai"].lower() else "ok")
                 gem_txt = r.get("gemini_status") or "—"
-                mix_txt = r.get("co_mon_hon_hop") or "Không"
                 hist_rows_html.append([
                     html.escape(r["thoi_gian"]),
                     loai_badge,
@@ -1571,22 +1697,67 @@ with tab_log:
                     f"{safe_float(r['chat_xo']):.2f}%",
                     f"{safe_float(r['canh']):.2f}%",
                     html.escape(gem_txt),
-                    render_badge("Có hỗn hợp", "warn") if mix_txt == "Có" else render_badge("Thuần nhóm", "neutral"),
                 ])
             render_html_table(
-                ["Thời gian", "Phân loại", "Số khay", "Tinh bột", "Protein", "Chất xơ", "Canh", "Gemini API", "Ghi chú món"],
+                ["Thời gian", "Phân loại", "Số khay", "Tinh bột", "Protein", "Chất xơ", "Canh", "Gemini API"],
                 hist_rows_html,
             )
 
         c_dl1, c_dl2 = st.columns(2)
         with c_dl1:
-            if os.path.exists(DATA_FILE):
-                with open(DATA_FILE, "rb") as f1:
-                    st.download_button("📥 Tải lịch sử tổng hợp theo ca (.CSV)", data=f1.read(), file_name=DATA_FILE, mime="text/csv")
+            if history:
+                df_hist_xlsx = pd.DataFrame(history)
+                rename_hist = {
+                    "session_id": "Mã phiên",
+                    "ngay": "Ngày ăn",
+                    "bua": "Bữa ăn",
+                    "loai": "Thời điểm quét",
+                    "so_khay_loc_duoc": "Số khay",
+                    "thoi_gian": "Giờ lưu",
+                    "tinh_bot": "Tinh bột (%)",
+                    "protein": "Chất đạm (%)",
+                    "chat_xo": "Chất xơ (%)",
+                    "canh": "Canh (%)",
+                    "gemini_status": "Trạng thái Gemini",
+                }
+                cols_keep_h = [c for c in rename_hist if c in df_hist_xlsx.columns]
+                df_hist_xlsx = df_hist_xlsx[cols_keep_h].rename(columns=rename_hist)
+                for num_c in ["Số khay", "Tinh bột (%)", "Chất đạm (%)", "Chất xơ (%)", "Canh (%)"]:
+                    if num_c in df_hist_xlsx.columns:
+                        df_hist_xlsx[num_c] = pd.to_numeric(df_hist_xlsx[num_c], errors="coerce").fillna(0)
+                xlsx_hist_bytes = build_styled_excel_bytes(df_hist_xlsx, sheet_name="Tong_hop_ca_an")
+                st.download_button(
+                    "📥 Tải lịch sử tổng hợp theo ca (.XLSX)",
+                    data=xlsx_hist_bytes,
+                    file_name="nutrilens_tong_hop_ca_an.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
         with c_dl2:
-            if os.path.exists(TRAY_DETAIL_FILE):
-                with open(TRAY_DETAIL_FILE, "rb") as f2:
-                    st.download_button("📥 Tải dữ liệu chi tiết từng khay (.CSV)", data=f2.read(), file_name=TRAY_DETAIL_FILE, mime="text/csv")
+            if tray_details:
+                df_tray_xlsx = pd.DataFrame(tray_details)
+                rename_tray = {
+                    "session_id": "Mã phiên",
+                    "ngay": "Ngày ăn",
+                    "bua": "Bữa ăn",
+                    "loai": "Thời điểm quét",
+                    "khay_so": "Khay số",
+                    "tinh_bot": "Tinh bột (%)",
+                    "protein": "Chất đạm (%)",
+                    "chat_xo": "Chất xơ (%)",
+                    "canh": "Canh (%)",
+                }
+                cols_keep_t = [c for c in rename_tray if c in df_tray_xlsx.columns]
+                df_tray_xlsx = df_tray_xlsx[cols_keep_t].rename(columns=rename_tray)
+                for num_c in ["Khay số", "Tinh bột (%)", "Chất đạm (%)", "Chất xơ (%)", "Canh (%)"]:
+                    if num_c in df_tray_xlsx.columns:
+                        df_tray_xlsx[num_c] = pd.to_numeric(df_tray_xlsx[num_c], errors="coerce").fillna(0)
+                xlsx_tray_bytes = build_styled_excel_bytes(df_tray_xlsx, sheet_name="Chi_tiet_tung_khay")
+                st.download_button(
+                    "📥 Tải dữ liệu chi tiết từng khay (.XLSX)",
+                    data=xlsx_tray_bytes,
+                    file_name="nutrilens_chi_tiet_khay.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
 
 # ==================== TAB 3: KIEM CHUNG CHI TIET ====================
 with tab_detail:
@@ -1638,7 +1809,7 @@ with tab_detail:
 # ==================== FOOTER ====================
 st.markdown(
     '<div class="nl-footer">'
-    '<div><strong>🥗 NutriLens AI</strong> — Giám sát định mức khẩu phần &amp; phòng chống lãng phí thực phẩm học đường</div>'
+    '<div><strong>🥗 NutriLens AI</strong> — Giám sát định mức khẩu phần &amp; phòng chống lãng phí thực phẩm bán trú – nội trú</div>'
     '<div>YOLOv8 Pixel-Map &bull; ROI Quality Filter &bull; Gemini Vision Cross-Check</div>'
     '</div>',
     unsafe_allow_html=True,
